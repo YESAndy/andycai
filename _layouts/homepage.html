@@ -81,15 +81,16 @@
   </script>
   <body>
 
-    <div id="intro-overlay" role="button" aria-label="Enter homepage" tabindex="0">
-      <canvas id="air-canvas"></canvas>
+    <div id="intro-overlay" role="button" aria-label="Enter Weijia Cai’s homepage" tabindex="0" hidden>
+      <canvas aria-hidden="true"></canvas>
       <div class="intro-center">
-        <h1 class="intro-name">Weijia Cai <span>蔡伟嘉</span></h1>
+        <h1 class="intro-name">Weijia Cai <span lang="zh">蔡伟嘉</span></h1>
         <p class="intro-tag">Robots, perception, and the built world.</p>
+        <span class="intro-hint">Enter <svg width="34" height="14" viewBox="0 0 34 14" aria-hidden="true"><path d="M0 7h32m-6-6 6 6-6 6" fill="none" stroke="currentColor"/></svg></span>
       </div>
-      <p class="intro-hint">Click to enter · drag to rotate · the robot follows you</p>
-      <div class="intro-legend" aria-hidden="true">warm <i></i> cool</div>
     </div>
+    <script src="./assets/js/garden-three.min.js"></script>
+    <script src="./assets/js/intro3d.js"></script>
 
 
 <!--     <div class="topnav">
@@ -249,7 +250,6 @@
       </footer>
     </div>
     <script src="{{ "/assets/js/scale.fix.js" | relative_url }}"></script>
-    <script src="./assets/js/intro3d.js"></script>
     <script>
       (function () {
         var heading = document.getElementById('news');

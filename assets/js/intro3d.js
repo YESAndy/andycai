@@ -1,498 +1,708 @@
-/* 3D house intro: isometric dollhouse, cursor-following robot, heat-colored air grid. */
-(function () {
-  var stage = document.getElementById('intro-overlay');
-  var cv = document.getElementById('air-canvas');
-  if (!stage || !cv || !cv.getContext) return;
-  try { if (sessionStorage.getItem('introSeen')) { stage.classList.add('hidden'); return; } } catch (e) {}
-  var running = true;
+// Sky garden. Metres, seconds, Y up. The visitor looks along -Z.
+(() => {
+  const stage = document.getElementById('intro-overlay');
+  if (!stage || location.hash || !window.Garden3D) return;
+  const preview=stage.hasAttribute('data-preview');
+  if (!preview) {
+    try { if (sessionStorage.getItem('introSeen')) return; } catch {}
+  }
+  const canvas = stage.querySelector('canvas');
+  const T = window.Garden3D, V = T.Vector3;
+  if (!canvas.getContext('webgl2', {alpha:true, antialias:true})) return;
+  const renderer = new T.WebGLRenderer({canvas,alpha:true,antialias:true});
+  const scene = new T.Scene(), camera = new T.PerspectiveCamera(47,1,.1,100);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = T.PCFShadowMap;
+  const still = matchMedia('(prefers-reduced-motion: reduce)');
+  let frame, last, portrait, c;
+  const root = document.documentElement;
+  const events = new AbortController();
+  const options = {signal: events.signal};
   function enter() {
-    if (stage.classList.contains('leaving')) return;
+    events.abort();
+    cancelAnimationFrame(frame);
     stage.classList.add('leaving');
-    try { sessionStorage.setItem('introSeen', '1'); } catch (e) {}
-    setTimeout(function () { stage.classList.add('hidden'); running = false; }, 700);
+    root.classList.remove('garden-open');
+    if (preview) return location.reload();
+    try { sessionStorage.setItem('introSeen', '1'); } catch {}
+    setTimeout(() => {
+      stage.hidden = true;
+      scene.traverse(o => { o.geometry?.dispose(); o.material?.map?.dispose(); o.material?.dispose(); });
+      for(const shell of [chest,face,hips]) shell.children[0].material.uniforms.art.value.dispose();
+      sheet.geometry.dispose();
+      paper.dispose();
+      target.dispose();
+      sun.shadow.dispose();
+      renderer.dispose();
+    }, still.matches ? 0 : 620);
   }
-  stage.addEventListener('keydown', function (e) {
-    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); enter(); }
-  });
-  var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  var ctx = cv.getContext('2d');
+  stage.addEventListener('click', enter, options);
+  window.addEventListener('keydown', e => {
+    if (['Enter',' ','Escape'].includes(e.key)) {
+      e.preventDefault();
+      enter();
+    } else if (e.key === 'Tab') enter();
+  }, options);
 
-  /* ================= house definition ================= */
-  var W = 16, D = 10, T = 0.2;
-  var H_OUT = 2.4, H_IN = 1.1, H_NEAR = 0.25, SILL = 0.95, HEAD = 2.0;
-
-  /* walls: [x, z, w, d, outward-normal | 'in', windows [[a,b] along length]] */
-  var walls = [
-    [0, 0, W, T, [0, -1], [[2.0, 3.4], [11.6, 12.8]]],
-    [0, D - T, W, T, [0, 1], [[5.5, 7.0], [11.5, 13.0]]],
-    [0, 0, T, D, [-1, 0], [[1.6, 3.2]]],
-    [W - T, 0, T, D, [1, 0], [[6.4, 7.6]]],
-    [9.3, 0, T, 3.4, 'in', []],
-    [9.3, 5.6, T, D - 5.6, 'in', []],
-    [0, 5.6, 2.4, T, 'in', []],
-    [4.4, 5.6, 4.9, T, 'in', []],
-    [9.5, 4.4, 1.7, T, 'in', []],
-    [13.2, 4.4, W - 13.2, T, 'in', []]
-  ];
-
-  var rooms = [
-    { name: 'Kitchen', x: 0, z: 0, w: 9.4, d: 5.7, base: [233, 230, 222], alt: [221, 217, 208], pat: 'tile', lx: 2.3, lz: 4.4 },
-    { name: 'Living', x: 0, z: 5.7, w: 9.4, d: 4.3, base: [224, 203, 174], pat: 'wood', lx: 7.0, lz: 7.6 },
-    { name: 'Bedroom', x: 9.4, z: 0, w: 6.6, d: 4.5, base: [228, 217, 202], pat: 'plain', lx: 12.0, lz: 3.5 },
-    { name: 'Study', x: 9.4, z: 4.5, w: 6.6, d: 5.5, base: [219, 197, 168], pat: 'wood', lx: 12.2, lz: 8.7 }
-  ];
-  var RUG = { x: 0.9, z: 6.6, w: 3.9, d: 3.0, c: [198, 142, 112] };
-
-  var WOOD = [178, 134, 94], WOOD_D = [138, 99, 70], WHITE = [238, 235, 228], TOP = [122, 114, 102],
-      FAB = [124, 144, 154], FAB_D = [102, 120, 130], BED = [240, 237, 230], SAGE = [150, 172, 160],
-      BRICK = [170, 106, 84], DARK = [48, 40, 34], PLANT = [86, 150, 96], POT = [192, 122, 92], METAL = [92, 94, 98];
-
-  /* furniture: [x, z, w, d, y0, y1, color, solid] */
-  var furn = [
-    /* kitchen */
-    [0.2, 0.2, 4.5, 0.65, 0, 0.86, WHITE, 1],
-    [0.2, 0.2, 4.5, 0.7, 0.86, 0.94, TOP, 0],
-    [4.8, 0.2, 0.85, 0.75, 0, 1.85, [230, 232, 232], 1],
-    [5.6, 2.2, 2.0, 1.1, 0.68, 0.76, WOOD, 0],
-    [5.65, 2.25, 0.08, 0.08, 0, 0.68, WOOD_D, 0], [7.47, 2.25, 0.08, 0.08, 0, 0.68, WOOD_D, 0],
-    [5.65, 3.17, 0.08, 0.08, 0, 0.68, WOOD_D, 0], [7.47, 3.17, 0.08, 0.08, 0, 0.68, WOOD_D, 0],
-    [5.9, 1.55, 0.42, 0.42, 0, 0.46, WOOD_D, 1], [5.9, 1.55, 0.42, 0.07, 0.46, 0.95, WOOD_D, 0],
-    [6.9, 1.55, 0.42, 0.42, 0, 0.46, WOOD_D, 1], [6.9, 1.55, 0.42, 0.07, 0.46, 0.95, WOOD_D, 0],
-    [5.9, 3.45, 0.42, 0.42, 0, 0.46, WOOD_D, 1], [5.9, 3.8, 0.42, 0.07, 0.46, 0.95, WOOD_D, 0],
-    [6.9, 3.45, 0.42, 0.42, 0, 0.46, WOOD_D, 1], [6.9, 3.8, 0.42, 0.07, 0.46, 0.95, WOOD_D, 0],
-    /* living */
-    [0.4, 5.8, 1.7, 0.55, 0, 1.15, BRICK, 1],
-    [0.3, 5.8, 1.9, 0.68, 1.15, 1.23, WOOD_D, 0],
-    [0.85, 6.35, 0.8, 0.02, 0.12, 0.7, DARK, 0],
-    [1.9, 7.1, 1.4, 0.8, 0, 0.38, WOOD, 1],
-    [1.4, 8.3, 2.6, 0.9, 0, 0.45, FAB, 1],
-    [1.4, 9.0, 2.6, 0.3, 0.45, 0.85, FAB_D, 0],
-    [1.2, 8.3, 0.22, 1.0, 0, 0.62, FAB_D, 1],
-    [4.0, 8.3, 0.22, 1.0, 0, 0.62, FAB_D, 1],
-    [8.5, 8.9, 0.45, 0.45, 0, 0.4, POT, 1],
-    [8.4, 8.8, 0.65, 0.65, 0.4, 1.1, PLANT, 0],
-    /* bedroom */
-    [11.0, 0.2, 2.0, 2.3, 0, 0.32, WOOD, 1],
-    [11.05, 0.3, 1.9, 2.15, 0.32, 0.5, BED, 0],
-    [11.05, 1.1, 1.9, 1.35, 0.5, 0.56, SAGE, 0],
-    [11.2, 0.42, 0.7, 0.38, 0.5, 0.62, WHITE, 0],
-    [12.1, 0.42, 0.7, 0.38, 0.5, 0.62, WHITE, 0],
-    [11.0, 0.2, 2.0, 0.1, 0, 1.0, WOOD_D, 0],
-    [10.4, 0.2, 0.5, 0.45, 0, 0.5, WOOD, 1],
-    [13.1, 0.2, 0.5, 0.45, 0, 0.5, WOOD, 1],
-    [15.15, 1.4, 0.65, 1.8, 0, 2.0, WOOD_D, 1],
-    [14.0, 0.2, 1.2, 0.28, 1.85, 2.2, [242, 244, 244], 0],
-    /* study */
-    [15.0, 6.1, 0.75, 1.7, 0.7, 0.76, WOOD, 0],
-    [15.0, 6.1, 0.75, 0.06, 0, 0.7, WOOD_D, 0],
-    [15.0, 7.74, 0.75, 0.06, 0, 0.7, WOOD_D, 0],
-    [15.45, 6.6, 0.06, 0.7, 0.82, 1.25, DARK, 0],
-    [15.4, 6.9, 0.12, 0.12, 0.76, 0.82, METAL, 0],
-    [14.3, 6.65, 0.5, 0.5, 0, 0.46, FAB_D, 1],
-    [14.25, 6.65, 0.08, 0.5, 0.46, 0.95, FAB_D, 0],
-    [9.5, 7.0, 0.38, 1.9, 0, 1.8, WOOD_D, 1],
-    [9.86, 7.1, 0.04, 0.5, 1.25, 1.5, [150, 80, 70], 0],
-    [9.86, 7.7, 0.04, 0.6, 0.75, 1.0, [80, 110, 140], 0],
-    [9.86, 7.2, 0.04, 0.8, 0.25, 0.5, [180, 150, 80], 0],
-    [15.1, 9.1, 0.45, 0.45, 0, 0.4, POT, 1],
-    [15.0, 9.0, 0.65, 0.65, 0.4, 1.0, PLANT, 0]
-  ];
-
-  /* collision footprints for the robot */
-  var solids = walls.map(function (r) { return [r[0], r[1], r[2], r[3]]; });
-  furn.forEach(function (f) { if (f[7]) solids.push([f[0], f[1], f[2], f[3]]); });
-  solids.push([5.6, 2.2, 2.0, 1.1]);
-  solids.push([15.0, 6.1, 0.75, 1.7]);
-
-  /* what blocks the air grid (anything crossing grid height) */
-  var BASE = 0.55;
-  var airBlock = walls.map(function (r) { return [r[0], r[1], r[2], r[3]]; });
-  furn.forEach(function (f) { if (f[4] < BASE + 0.1 && f[5] > BASE - 0.2 && f[2] > 0.1 && f[3] > 0.1) airBlock.push([f[0], f[1], f[2], f[3]]); });
-
-  /* heat sources */
-  var FIRE = [1.25, 6.7], AC = [14.6, 0.6];
-
-  /* ================= camera ================= */
-  var theta = 0.5, thetaTarget = 0.5, parallax = 0, elev = 0.72;
-  var VW, VH, DPR, S, CX, CY, cosT, sinT, cosE = Math.cos(elev), sinE = Math.sin(elev), cam = [0, 0, 0];
-  var LI = (function () { var v = [-0.45, 1, 0.55], l = Math.hypot(v[0], v[1], v[2]); return [v[0] / l, v[1] / l, v[2] / l]; })();
-
-  function resize() {
-    DPR = window.devicePixelRatio || 1;
-    VW = window.innerWidth; VH = window.innerHeight;
-    cv.width = VW * DPR; cv.height = VH * DPR;
-    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
-    S = Math.min(VW * 0.88 / 19, VH * 0.6 / 13.5);
-    CX = VW / 2; CY = VH * 0.62;
+  const {sin, cos, PI} = Math;
+  const ink = '#242622';
+  const mix = (a,b,t) => a+(b-a)*t;
+  function ease(t) {
+    t = Math.max(0, Math.min(1,t));
+    return t*t*(3-2*t);
   }
-  resize();
-  window.addEventListener('resize', resize);
-
-  function updateCam() { cosT = Math.cos(theta); sinT = Math.sin(theta); cam = [-cosE * sinT, sinE, cosE * cosT]; }
-  function proj(p) {
-    var X = p[0] - W / 2, Z = p[2] - D / 2;
-    return [CX + S * (X * cosT + Z * sinT), CY + S * ((-X * sinT + Z * cosT) * sinE - p[1] * cosE)];
-  }
-  function depth(p) {
-    var X = p[0] - W / 2, Z = p[2] - D / 2;
-    return p[1] * sinE + (-X * sinT + Z * cosT) * cosE;
-  }
-  function floorPoint(sx, sy) {
-    var x1 = (sx - CX) / S, z1 = (sy - CY) / (S * sinE);
-    return [x1 * cosT - z1 * sinT + W / 2, x1 * sinT + z1 * cosT + D / 2];
-  }
-
-  /* ================= heat field ================= */
-  var HOT = [200, 70, 40], MID = [186, 117, 23], COOL = [15, 110, 86];
-  var fireLevel = 1;
-  function heatAt(x, z) {
-    var dh = (x - FIRE[0]) * (x - FIRE[0]) + (z - FIRE[1]) * (z - FIRE[1]);
-    var dc = (x - AC[0]) * (x - AC[0]) + (z - AC[1]) * (z - AC[1]);
-    var h = 0.5 + 0.55 * fireLevel * Math.exp(-dh / 16) - 0.6 * Math.exp(-dc / 14) + 0.2 * ((z / D) + (1 - x / W) - 1);
-    return Math.max(0, Math.min(1, h));
-  }
-  function heatRGB(h) {
-    var a, b, t;
-    if (h > 0.5) { a = MID; b = HOT; t = (h - 0.5) * 2; } else { a = COOL; b = MID; t = h * 2; }
-    return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
-  }
-
-  /* ================= box rendering ================= */
-  function cycle(axis, sign) {
-    var o = [[0, 0], [1, 0], [1, 1], [0, 1]], res = [];
-    var others = [0, 1, 2].filter(function (k) { return k !== axis; });
-    for (var i = 0; i < 4; i++) {
-      var bits = [0, 0, 0];
-      bits[axis] = sign > 0 ? 1 : 0; bits[others[0]] = o[i][0]; bits[others[1]] = o[i][1];
-      res.push(bits[0] + bits[1] * 2 + bits[2] * 4);
+  function paint(path,fill,line) {
+    c.fillStyle = fill;
+    c.fill(path);
+    if (line) {
+      c.strokeStyle = ink;
+      c.lineWidth = line;
+      c.stroke(path);
     }
-    return res;
   }
-  var FACEIDX = [[0, 1], [0, -1], [1, 1], [1, -1], [2, 1], [2, -1]].map(function (f) { return cycle(f[0], f[1]); });
-  function avg(pts) {
-    var s = [0, 0, 0];
-    for (var i = 0; i < pts.length; i++) { s[0] += pts[i][0]; s[1] += pts[i][1]; s[2] += pts[i][2]; }
-    return [s[0] / pts.length, s[1] / pts.length, s[2] / pts.length];
+  function shape(d,fill,line=2.4) { paint(new Path2D(d),fill,line); }
+  function oval(x,y,a,b,color,line=0,angle=0) {
+    const p = new Path2D();
+    p.ellipse(x,y,a,b,angle,0,2*PI);
+    paint(p,color,line);
   }
-  var items = [];
-  function pushBox(P, rgb, bias, alpha) {
-    var c = avg(P);
-    for (var f = 0; f < 6; f++) {
-      var idx = FACEIDX[f];
-      var q = [P[idx[0]], P[idx[1]], P[idx[2]], P[idx[3]]];
-      var fc = avg(q);
-      var n = [fc[0] - c[0], fc[1] - c[1], fc[2] - c[2]];
-      var l = Math.hypot(n[0], n[1], n[2]) || 1;
-      n[0] /= l; n[1] /= l; n[2] /= l;
-      if (n[0] * cam[0] + n[1] * cam[1] + n[2] * cam[2] <= 0.001) continue;
-      var sh = 0.6 + 0.4 * Math.max(0, n[0] * LI[0] + n[1] * LI[1] + n[2] * LI[2]);
-      items.push({
-        t: 0, d: depth(fc) + (bias || 0), pts: q.map(proj),
-        col: 'rgba(' + (rgb[0] * sh | 0) + ',' + (rgb[1] * sh | 0) + ',' + (rgb[2] * sh | 0) + ',' + (alpha || 1) + ')',
-        edge: alpha ? 0 : 1
+  function metal(r) {
+    const g = c.createLinearGradient(-r,0,r,0);
+    ['#e1c7a5','#968377','#766962','#635959','#48464a','#38383e','#696057']
+      .forEach((color,i) => g.addColorStop([0,.07,.23,.61,.65,.94,1][i],color));
+    return g;
+  }
+  // Stable flecks, hanging tendrils and tiny leaves along the armor.
+  function moss(x,y,w,h,seed) {
+    const random = () => (seed = seed*16807%2147483647)/2147483647;
+    for (let i=0;i<135;i++) {
+      const u = random()*2-1, v = random(), edge = Math.sqrt(1-u*u);
+      const px=x+w*u, py=y+edge*h*(v-.55);
+      const shade = Math.floor(Math.min(4, (v+.16*u+.25*random()+.16)*3.2));
+      const color = ['#d5db89','#9db762','#658d4a','#40643e','#244435'][shade];
+      oval(px,py,2+random()*6,2+random()*4,color,0,-.45);
+      if (i%9===0) oval(px,py+6,1.1,random()*15,color,0,.14);
+    }
+  }
+  function head() {
+    shape('M-77 65 Q-85 -79 -9 -91 Q77 -101 75 61 Q6 39 -77 65Z',metal(80));
+    oval(-1,62,76,17,'#2e302c',2);
+    shape('M-77 9 Q-73 -81 -4 -80 Q70 -83 64 -13 Q62 16 16 19 L-39 26 Q-73 30 -77 9','#866b67',3);
+    shape('M-73 10 Q-72 -53 -25 -66 L-39 -26 L-25 -11 L-46 21 Q-67 24 -73 10','#9e827b',0);
+    shape('M-26 23 L-5 -15 L30 -32 L10 2 L26 15Z','#977974',0);
+    for (const [x,y,r] of [[-45,-6,13],[27,-22,26]]) {
+      oval(x,y,r,r*1.03,'#62473d',3);
+      oval(x-1,y+2,r*.8,r*.83,'#191919',2);
+      oval(x-2,y+4,r*.56,r*.56,'#413339');
+      oval(x-3,y+2,r*.43,r*.43,'#160f17');
+      oval(x-6,y-3,r*.13,r*.1,'#746568');
+    }
+    for (const [x,y] of [[-15,-14],[-15,2]]) oval(x,y,4,4,'#322421');
+    moss(-5,-78,49,23,18);
+    moss(-39,-58,34,26,15);
+    moss(50,24,23,32,47);
+    moss(34,18,29,19,32);
+    moss(-28,-39,36,22,92);
+    moss(11,-72,48,20,91);
+    moss(46,40,19,27,73);
+    shape('M48 26 Q42 54 39 98 Q38 55 34 36','#475c2e',0);
+  }
+  function torso() {
+    // One continuous breastplate with a low, gently bowed seam.
+    c.fillStyle=metal(166);
+    c.fillRect(-166,-175,332,350);
+    shape('M-166 -175 H166 V-20 Q15 32 -166 -16Z','#85816a',0);
+    shape('M-166 -16 Q15 32 166 -20 L166 -15 Q15 38 -166 -11Z','#302e29',0);
+    shape('M-166 -11 Q15 38 166 -15 Q15 42 -166 -9Z','#c0ae87',0);
+    oval(46,-18,5,6,'#713c2e',1.5);
+    oval(45,-20,2,2,'#d29766');
+    moss(-89,-145,77,32,38);
+    moss(79,-136,73,49,51);
+    moss(137,-91,29,47,42);
+  }
+  function hipArmor(){
+    c.fillStyle=metal(104);
+    c.fillRect(-104,-78,208,156);
+    shape('M-104 -78 H104 V-41 Q0 -12 -104 -41Z','#787761',0);
+    shape('M-104 -41 Q0 -12 104 -41 L104 -37 Q0 -8 -104 -37Z','#302f28',0);
+  }
+
+  function group(parent,x=0,y=0,z=0) {
+    const o=new T.Group();
+    parent.add(o);
+    o.position.set(x,y,z);
+    return o;
+  }
+  function mesh(parent,geometry,material,x=0,y=0,z=0) {
+    const o=new T.Mesh(geometry,material);
+    o.position.set(x,y,z);
+    o.castShadow=true;
+    parent.add(o);
+    return o;
+  }
+  // Broad pigment shadows and dry, uneven highlights. Coordinates stay
+  // attached to the surface as the limbs swing through the light.
+  function pigment(color,map=null,wear=0) {
+    return new T.ShaderMaterial({
+      uniforms:{base:{value:new T.Color(color)}, art:{value:map}, wear:{value:wear}},
+      defines:map ? {PAINTED:1} : {},
+      vertexShader:`
+        varying vec3 n, localPoint;
+        varying vec2 sheetUV;
+        void main(){
+          n=normalMatrix*normal;
+          localPoint=position;
+          sheetUV=uv;
+          gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
+        }`,
+      fragmentShader:`
+        varying vec3 n, localPoint;
+        varying vec2 sheetUV;
+        uniform vec3 base;
+        uniform sampler2D art;
+        uniform float wear;
+        float fleck(vec2 cell){
+          vec3 t=fract(cell.xyx*vec3(.1031,.11369,.13787));
+          t+=dot(t,t.yzx+19.19);
+          return fract((t.x+t.y)*t.z);
+        }
+        float stain(vec2 pos){
+          vec2 i=floor(pos), f=fract(pos);
+          f=f*f*(3.-2.*f);
+          return mix(mix(fleck(i),fleck(i+vec2(1,0)),f.x),
+                     mix(fleck(i+vec2(0,1)),fleck(i+vec2(1)),f.x),f.y);
+        }
+        void main(){
+          vec3 normalDir=normalize(n);
+          vec3 dye=base;
+          #ifdef PAINTED
+            dye*=texture2D(art,sheetUV).rgb;
+          #endif
+          vec2 p=localPoint.xy+localPoint.z*vec2(.38,.16);
+          // Connected islands of verdigris, rough lichen and exposed alloy.
+          // Limb UVs run continuously across the individual armor plates.
+          if(wear>0.){
+            vec2 st=sheetUV*vec2(8.,6.);
+            float cloud=stain(st);
+            float crust=stain(st*3.7);
+            float grit=stain(st*13.1);
+            float cover=.53*cloud+.28*crust+.19*grit;
+            float green=smoothstep(.39,.60,cover)*wear;
+            dye=mix(dye,vec3(.046,.094,.063),green*.88);
+            vec3 lichen=mix(vec3(.066,.125,.041),vec3(.44,.50,.18),grit);
+            dye=mix(dye,lichen,wear*smoothstep(.58,.74,cover));
+            dye*=.67+.43*crust+.34*grit;
+            dye+=vec3(.24,.205,.145)*smoothstep(.79,.94,grit)*(1.-green);
+          }
+          float brush=sin(25.*p.x-12.*p.y+2.*sin(7.*p.y))*.045
+                     +sin(61.*p.x-24.*p.y+sin(31.*p.x))*.022;
+          float light=dot(normalDir,normalize(vec3(-.58,.77,.39)))+brush;
+          float wash=smoothstep(-.22,.06,light);
+          float sunlit=smoothstep(.48,.65,light);
+          vec3 shade=mix(vec3(.38,.47,.62),vec3(.84,.9,.86),wash);
+          shade+=vec3(.48,.39,.24)*sunlit;
+          vec3 ink=dye*(shade+brush)+vec3(.004,.009,.015)*(1.-wash);
+          float edge=1.-smoothstep(.07,.32,normalDir.z+brush);
+          ink=mix(ink,vec3(.014,.016,.021),edge*.72);
+          ink+=vec3(.46,.39,.19)*edge*smoothstep(.45,.84,light);
+          gl_FragColor=vec4(ink,1.);
+          #include <colorspace_fragment>
+        }`
+    });
+  }
+  const finish=color=>pigment(color);
+
+  const bronze=pigment(0x797569,null,.93), dark=finish(0x302e31), rim=pigment(0x585952,null,.68);
+  const worn=pigment(0xaaa28c,null,.54);
+  const sphere=new T.SphereGeometry(1,28,18);
+  const tuft=new T.SphereGeometry(1,9,6);
+  function oval3(parent,mat,x,y,z,a,b,d) {
+    const o=mesh(parent,a<.13 ? tuft : sphere,mat,x,y,z);
+    o.scale.set(a,b,d);
+    return o;
+  }
+  // Normalized horizontal sections. Broad shoulders roll into a narrower
+  // belly, while the hip shell has a flatter crown and a round lower edge.
+  function section(y,hip=false){
+    const widest=hip ? .24 : .36;
+    const t=y>widest ? (y-widest)/(1-widest) : (widest-y)/(1+widest);
+    const power=y>widest ? (hip ? 3.6 : 2.45) : (hip ? 1.8 : 2.42);
+    return Math.sqrt(Math.max(0,1-t**power));
+  }
+  // Map the original painted armor onto convex shells using frontal coordinates.
+  function shell(parent,draw,w,h,cy,depth) {
+    const sheet=document.createElement('canvas');
+    sheet.width=w*4; sheet.height=h*4;
+    c=sheet.getContext('2d');
+    c.scale(2,2); c.translate(w,h-cy);
+    c.fillStyle=metal(w); c.fillRect(-w,cy-h,2*w,2*h);
+    draw();
+    // Layer translucent, tapered strokes into the face and breastplate.
+    let state=53;
+    const dab=()=> (state=state*16807%2147483647)/2147483647;
+    for(let i=0;i<560;i++){
+      const x=(dab()*2-1)*w,y=cy+(dab()*2-1)*h;
+      const len=3+dab()*h*.24;
+      const wide=.28+dab()*len*.19;
+      shape(`M${x} ${y} l${len*.62} ${-len} l${wide} ${wide*.2} Z`,
+        i%3 ? '#17142917' : '#ffedbc24',0);
+    }
+    const map=new T.CanvasTexture(sheet);
+    map.colorSpace=T.SRGBColorSpace;
+    const geo=new T.SphereGeometry(1,64,48);
+    const {position:p,uv}=geo.attributes;
+    for(let i=0;i<p.count;i++){
+      const y=p.getY(i);
+      // The helmet is a bell with a broad, almost flat underside.
+      const k=draw===head
+        ? (y>0 ? 1-.09*y : (1-.04*y)/Math.sqrt(Math.max(.014,1-y*y)))
+        : section(y,draw===hipArmor)/Math.sqrt(Math.max(1e-8,1-y*y));
+      const x=p.getX(i)*k;
+      p.setXYZ(i,x,y,p.getZ(i)*k);
+      uv.setXY(i,.5+.48*x,.5+.5*y);
+    }
+    geo.computeVertexNormals();
+    const o=mesh(parent,geo,pigment(0xffffff,map,draw===head ? .12 : .82));
+    o.scale.set(w*.005,h*.005,depth);
+  }
+  const sun=new T.DirectionalLight(0xffedc7,2.25);
+  sun.position.set(-6,10,4); sun.target.position.z=-4;
+  sun.castShadow=true;
+  Object.assign(sun.shadow.camera,{left:-9,right:9,bottom:-9,top:9,near:.1,far:35});
+  sun.shadow.mapSize.set(1024,1024);
+  sun.shadow.normalBias=.018;
+  scene.add(sun,sun.target,new T.HemisphereLight(0xfffaff,0xbacb98,1.72));
+
+  // A level walking lane with low grassy banks. Both rendering and contact
+  // sample the same elevation. The painted sky stays behind the terrain.
+  function ground(x,z) {
+    return ease((Math.abs(x)-.95)/2)*(.13+.09*sin(2*x+z)*cos(z*1.3));
+  }
+  const terrain=new T.PlaneGeometry(76,36,152,144);
+  terrain.rotateX(-PI/2); terrain.translate(0,0,-12);
+  const vertices=terrain.attributes.position;
+  for(let i=0;i<vertices.count;i++)
+    vertices.setY(i,ground(vertices.getX(i),vertices.getZ(i)));
+  terrain.computeVertexNormals();
+  const garden=new T.TextureLoader().load(getComputedStyle(stage).backgroundImage.slice(5,-2),()=>{
+    sky.visible=true;
+    field.visible=true;
+    if(!events.signal.aborted) resize();
+  });
+  garden.colorSpace=T.SRGBColorSpace;
+  const field=mesh(scene,terrain,new T.MeshBasicMaterial({map:garden}));
+  field.castShadow=false;
+  field.visible=false;
+  const shade=mesh(scene,terrain,new T.ShadowMaterial({opacity:.42,color:0x12231c}));
+  shade.position.y=.002;
+  shade.receiveShadow=true;
+  shade.castShadow=false;
+
+  const body=group(scene), chest=group(body,0,1.295), face=group(body,0,2.505,.04);
+  shell(chest,torso,166,175,0,.62);
+  shell(face,head,78,91,-9,.355);
+  face.scale.setScalar(.56);
+  oval3(body,dark,0,2.17,0,.066,.17,.066);
+  for(const side of [-1,1]){
+    const clasp=group(chest,side*.428,-.008,.507);
+    clasp.rotation.y=side*.43;
+    oval3(clasp,dark,0,0,0,.125,.245,.077);
+    oval3(clasp,bronze,0,0,.027,.118,.235,.083);
+  }
+  // Keep the leg pivots inside the bowl as the torso leans forward.
+  const hips=group(body,0,.054,0);
+  shell(hips,hipArmor,104,78,0,.433);
+  mesh(body,new T.CylinderGeometry(.355,.39,.137,48),rim,0,.403);
+  oval3(body,dark,0,.432,0,.376,.036,.365);
+  oval3(hips,dark,0,.032,.408,.108,.158,.049);
+  oval3(hips,bronze,0,.04,.426,.094,.143,.055);
+  oval3(face,dark,0,-.45,0,.406,.028,.365);
+  // A broad rectangular cross-section with four short corner arcs.
+  // The narrow seam and the armor use the same outline.
+  const depthRatio=.55;
+  function flatPlate(a,b,height,offset,index,count){
+    const xyz=[],uv=[],faces=[],outline=[];
+    for(let corner=0;corner<4;corner++){
+      const cx=corner<2 ? .77 : -.77, cz=corner===0 || corner===3 ? .32 : -.32;
+      for(let j=0;j<=4;j++){
+        const angle=(corner+j/4)*PI/2;
+        outline.push([cx+.23*sin(angle),cz+.23*cos(angle)]);
+      }
+    }
+    // Split the UV seam at the middle of the rear face.
+    const profile=[[0,depthRatio],...outline,[0,depthRatio]];
+    const cols=profile.length, distance=[0];
+    for(let j=1;j<cols;j++){
+      distance.push(distance[j-1]+Math.hypot(profile[j][0]-profile[j-1][0],
+        profile[j][1]-profile[j-1][1]));
+    }
+    const rings=[[0,.948],[.065,1],[.935,1],[1,.948]];
+    rings.forEach(([t,scale],row)=>{
+      const radius=mix(a,b,t)*scale;
+      profile.forEach(([x,z],j)=>{
+        xyz.push(x*radius,(t-.5)*height,z*radius);
+        uv.push(offset+distance[j]/distance[cols-1],offset+(index+t)/count);
+        if(row && j){
+          const k=row*cols+j;
+          faces.push(k-cols-1,k-cols,k,k-cols-1,k,k-1);
+        }
+      });
+    });
+    for(const end of [0,1]){
+      const start=end*(rings.length-1)*cols, center=xyz.length/3;
+      xyz.push(0,(end-.5)*height,0);
+      uv.push(.5,.5);
+      for(let j=0;j<cols-1;j++){
+        const k=(start+j)*3;
+        xyz.push(xyz[k],xyz[k+1],xyz[k+2]);
+        uv.push(.5+.45*profile[j][0],.5+.8*profile[j][1]);
+        const left=center+1+j,right=center+1+(j+1)%(cols-1);
+        faces.push(center,end ? left : right,end ? right : left);
+      }
+    }
+    const geo=new T.BufferGeometry();
+    geo.setAttribute('position',new T.Float32BufferAttribute(xyz,3));
+    geo.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
+    geo.setIndex(faces);
+    geo.computeVertexNormals();
+    return geo;
+  }
+  let stack=0;
+  function segments(parent,n,r,end) {
+    const offset=stack++*1.71;
+    const pieces=[];
+    for(let i=0;i<n;i++){
+      const a=mix(r,end,i/n),b=mix(r,end,(i+1)/n);
+      const part=group(parent);
+      mesh(part,flatPlate(a,b,.965,offset,i,n),bronze);
+      mesh(part,flatPlate(a*.96,a*.96,.103,offset,i,n),dark,0,-.49);
+      pieces.push(part);
+    }
+    return (a,b)=>{
+      const delta=b.clone().sub(a),len=delta.length()/n;
+      delta.normalize();
+      pieces.forEach((o,i)=>{
+        o.position.copy(a).lerp(b,(i+.5)/n);
+        o.scale.y=len*1.008;
+        // Keep the wide face across the limb even when it points straight down.
+        o.rotation.set(Math.atan2(delta.z,delta.y),0,-Math.asin(delta.x),'XZY');
+      });
+    };
+  }
+  // Three tapered fingers and a shorter, parallel thumb.
+  // Broader ends keep the finger plates close together at the knuckles.
+  const fingerPlate=new T.SphereGeometry(1,14,12);
+  const points=fingerPlate.attributes.position;
+  for(let i=0;i<points.count;i++){
+    const y=points.getY(i);
+    points.setY(i,Math.sign(y)*(1-(1-Math.abs(y))**2));
+  }
+  fingerPlate.computeVertexNormals();
+  function makeHand(side){
+    const hand=group(scene);
+    hand.scale.set(1.08,1.22,.86);
+    oval3(hand,rim,0,0,0,.145,.13,.115);
+    oval3(hand,bronze,0,-.104,0,.189,.188,.096);
+    oval3(hand,worn,0,-.13,-.055,.149,.113,.048);
+    const digits=[];
+    for(let i=0;i<4;i++){
+      const thumb=i===3;
+      const base=group(hand,side*(thumb ? .193 : (i-1)*.098),
+        thumb ? -.079 : -.23+.006*(i-1)**2,thumb ? .014 : 0);
+      const links=thumb ? [.149,.126] : [.45,.32,.23].map(t=>t*[.43,.466,.456][i]);
+      let joint=base;
+      const pivots=[];
+      links.forEach((len,j)=>{
+        const r=(thumb ? .047 : .049)-j*.0025;
+        pivots.push(joint);
+        oval3(joint,dark,0,0,0,r,r*.94,r);
+        mesh(joint,fingerPlate,j===0 ? bronze : worn,0,-len*.50,0).scale.set(r*.99,len*.51,r*.91);
+        oval3(joint,rim,0,-len*.87,0,r*.82,.013,r*.82);
+        joint=group(joint,0,-len,0);
+      });
+      digits.push({pivots,tip:joint});
+    }
+    return {hand,digits};
+  }
+  // A loose blossom faces out of the palm.
+  const flower=group(scene), petals=finish(0xfff6e5);
+  for(let i=0;i<6;i++){
+    const a=i*PI/3;
+    oval3(flower,petals,.021*sin(a),.021*cos(a),0,.014,.021,.008).rotation.z=-a;
+  }
+  oval3(flower,finish(0xffac36),0,0,.008,.012,.012,.008);
+  const stride=1.13, count=11, period=.89, start=-(count-1)*stride;
+  const offerStart=.55+count*period+.23;
+  const legs=[-1,1].map(side=>{
+    const foot=group(scene);
+    oval3(foot,dark,0,-.073,.06,.245,.067,.35);
+    oval3(foot,bronze,0,.013,.05,.23,.143,.33);
+    const shoulder=group(body,side*.87,1.69);
+    oval3(shoulder,rim,0,0,0,.186,.196,.205);
+    const {hand,digits}=makeHand(side);
+    return {side,foot,hand,digits,shoulder,thigh:segments(scene,3,.244,.221),
+      shin:segments(scene,4,.222,.159),armUpper:segments(scene,6,.204,.185),armLower:segments(scene,6,.185,.13),
+      p:new V(side*.318,.14,start),v:new V(),contact:true};
+  });
+
+  const offeringHand=legs[0].hand;
+  offeringHand.add(flower);
+  const middle=legs[0].digits[1], index=legs[0].digits[2];
+  const indexPoint=new V(), middlePoint=new V();
+  function fingerContact({pivots},point){
+    point.set(0,0,.045);
+    for(let j=pivots.length-1;j>=0;j--){
+      point.applyQuaternion(pivots[j].quaternion).add(pivots[j].position);
+    }
+    return point;
+  }
+  function placeFlower(){
+    // Follow the midpoint and average bend of both fingers in palm coordinates.
+    flower.position.copy(fingerContact(index,indexPoint)).lerp(fingerContact(middle,middlePoint),.5);
+    flower.rotation.x=0;
+    for(let j=0;j<index.pivots.length;j++)
+      flower.rotation.x+=(index.pivots[j].rotation.x+middle.pivots[j].rotation.x)*.5;
+  }
+
+  // Reduced-order biped. Ballistic swing feet with horizontal motor control,
+  // inelastic ground contact, and a spring-supported pelvis. SI units.
+  const dt=1/120, gravity=9.81, mass=680, footMass=43, flight=.59;
+  const pelvis=new V(0,2.34,start), velocity=new V();
+  let time=0, step=-1, swing=0, swingSpeed=0;
+  let trackZ=start, trackSpeed=0;
+  function simulate(){
+    time+=dt;
+    const beat=Math.max(0,(time-.55)/period);
+    const index=Math.floor(beat), phase=beat-index;
+    const moving=legs[index%2];
+    if(time>=.55 && index<count && index!==step) {
+      step=index;
+      moving.contact=false;
+      moving.v.y=gravity*(flight+dt)/2;
+      moving.from=moving.p.z;
+      moving.to=start+Math.min(index+1,count-1)*stride;
+    }
+    for(const leg of legs){
+      if(leg.contact) continue;
+      const {p,v}=leg;
+      const u=Math.min(1,phase*period/(flight-.02));
+      const target=mix(leg.from,leg.to,ease(u));
+      v.z=(target-p.z)/dt;
+      v.y-=gravity*dt;
+      p.addScaledVector(v,dt);
+      const floor=ground(p.x,p.z)+.14;
+      if(p.y<=floor && v.y<0){
+        const impulse=-v.y*footMass;
+        p.y=floor;
+        leg.contact=true;
+        v.set(0,0,0);
+        velocity.y-=impulse/mass;
+      }
+    }
+    // Transfer weight during double support. The stance leg supplies the
+    // vertical reaction, limited to compression, and horizontal traction.
+    const support=legs.filter(l=>l.contact);
+    const lateral=index<count ? -moving.side*.255*ease(time/.55)*cos(PI*ease((phase-.55)/.45)) : 0;
+    const ahead=start+stride*Math.max(0,Math.min(count-1,beat-.06));
+    // Critically damp the camera target on the same clock as the walk.
+    // This follows forward progress without reacting to landing impulses.
+    trackSpeed+=(100*(ahead-trackZ)-20*trackSpeed)*dt;
+    trackZ+=trackSpeed*dt;
+    const rest=2.305+(support.length===1 ? .057 : 0);
+    let normal=0;
+    for(const l of support){
+      const compression=rest+ground(l.p.x,l.p.z)-pelvis.y;
+      normal+=Math.max(0,mass*(gravity+155*compression-13*velocity.y)/support.length);
+    }
+    const traction=new V(65*(lateral-pelvis.x)-13*velocity.x,0,
+      85*(ahead-pelvis.z)-17*velocity.z).clampLength(0,.9*normal/mass);
+    traction.y=normal/mass-gravity;
+    velocity.addScaledVector(traction,dt);
+    pelvis.addScaledVector(velocity,dt);
+
+    const split=legs[0].p.z-legs[1].p.z;
+    swingSpeed+=(30*(split*.57-swing)-7*swingSpeed)*dt;
+    swing+=swingSpeed*dt;
+  }
+  function pose(){
+    const reach=ease((time-offerStart)/2.1);
+    body.position.copy(pelvis);
+    body.rotation.set(.034+reach*.098,-swing*.14,-pelvis.x*.13);
+    face.rotation.set(.04+.15*reach,-.14+.1*swing,.055+reach*.075+.018*sin(time*1.6));
+    body.updateMatrixWorld();
+    for(const l of legs){
+      const {p,side}=l;
+      l.foot.position.copy(p);
+      const hip=body.localToWorld(new V(side*.25,0,0));
+      const axis=p.clone().sub(hip);
+      const length=axis.length();
+      axis.normalize();
+      const bend=new V(0,0,1).addScaledVector(axis,-axis.z).normalize();
+      const knee=hip.clone().lerp(p,.5).addScaledVector(bend,Math.sqrt(Math.max(0,1.21**2-length**2/4)));
+      l.thigh(hip,knee);
+      l.shin(knee,p);
+      const offer=side<0?reach:0;
+      const shoulder=l.shoulder.getWorldPosition(new V());
+      const direction=new V(side*(.09+.06*offer),-1,side*swing*.37+.52*offer);
+      const elbow=shoulder.clone().addScaledVector(direction.normalize(),1.45);
+      const hand=elbow.clone().addScaledVector(new V(side*(.022-(portrait ? .65 : .49)*offer),-1+(portrait ? 1.39 : 1.17)*offer,
+        side*swing*.33+.11+.89*offer).normalize(),1.53);
+      l.armUpper(shoulder,elbow);
+      l.armLower(elbow,hand);
+      l.hand.position.copy(hand);
+      // Angle the wrist inward, with the fingers descending toward the viewer.
+      const open=side<0 ? ease((time-offerStart-.55)/1.54) : 0;
+      l.hand.rotation.set(-.12-.53*offer,-side*.15*(1-offer),
+        mix(.04*side,.43,offer),'ZXY');
+      l.digits.forEach(({pivots},i)=>{
+        const thumb=i===3;
+        const curl=.18+.02*i+.04*side*swing;
+        pivots.forEach((pivot,j)=>{
+          const angle=mix(curl*(j===0 ? .48 : 1),.025,open);
+          pivot.rotation.x=-angle;
+          pivot.rotation.z=side*(thumb ? (j===0 ? .012 : -.02) :
+            (j===0 ? (i-1)*(-.006-.012*open) : 0));
+        });
       });
     }
+    placeFlower();
   }
-  function aaBox(x0, z0, x1, z1, y0, y1, rgb, alpha) {
-    var P = [];
-    for (var i = 0; i < 8; i++) P.push([i & 1 ? x1 : x0, i & 2 ? y1 : y0, i & 4 ? z1 : z0]);
-    pushBox(P, rgb, 0, alpha);
-  }
-  /* split tall boxes into vertical slabs so painter's sort stays honest */
-  function slabBox(x0, z0, x1, z1, y0, y1, rgb) {
-    var n = Math.max(1, Math.ceil((y1 - y0) / 0.6));
-    for (var k = 0; k < n; k++) aaBox(x0, z0, x1, z1, y0 + (y1 - y0) * k / n, y0 + (y1 - y0) * (k + 1) / n, rgb);
-  }
-
-  var WALL = [226, 220, 208], FRAME = [205, 198, 186], GLASS = [170, 204, 220];
-  function wallHeight(r) {
-    if (r[4] === 'in') return H_IN;
-    return (r[4][0] * cam[0] + r[4][1] * cam[2]) > 0.15 ? H_NEAR : H_OUT;
-  }
-  function addWalls() {
-    for (var i = 0; i < walls.length; i++) {
-      var r = walls[i], h = wallHeight(r), horiz = r[2] >= r[3], len = horiz ? r[2] : r[3];
-      var brk = [0, len];
-      r[5].forEach(function (w) { brk.push(w[0], w[1]); });
-      brk.sort(function (a, b) { return a - b; });
-      for (var b = 0; b < brk.length - 1; b++) {
-        var A = brk[b], B = brk[b + 1];
-        if (B - A < 0.001) continue;
-        var mid = (A + B) / 2, isWin = false;
-        r[5].forEach(function (w) { if (mid > w[0] && mid < w[1]) isWin = true; });
-        var n = Math.max(1, Math.ceil((B - A) / 0.9));
-        for (var k = 0; k < n; k++) {
-          var a = A + (B - A) * k / n, e = A + (B - A) * (k + 1) / n;
-          var bx0 = horiz ? r[0] + a : r[0], bx1 = horiz ? r[0] + e : r[0] + r[2];
-          var bz0 = horiz ? r[1] : r[1] + a, bz1 = horiz ? r[1] + r[3] : r[1] + e;
-          if (isWin && h > SILL) {
-            slabBox(bx0, bz0, bx1, bz1, 0, SILL, WALL);
-            if (h > HEAD) slabBox(bx0, bz0, bx1, bz1, HEAD, h, WALL);
-            var gt = 0.03;
-            if (horiz) aaBox(bx0, r[1] + T / 2 - gt, bx1, r[1] + T / 2 + gt, SILL, Math.min(h, HEAD), GLASS, 0.35);
-            else aaBox(r[0] + T / 2 - gt, bz0, r[0] + T / 2 + gt, bz1, SILL, Math.min(h, HEAD), GLASS, 0.35);
-          } else {
-            slabBox(bx0, bz0, bx1, bz1, 0, h, WALL);
-          }
-        }
+  // Paint the sky and 3D foreground together so the paper grain and
+  // capillary edges continue across the horizon. No time-dependent noise.
+  const target=new T.WebGLRenderTarget(1,1,{colorSpace:T.SRGBColorSpace});
+  const washScene=new T.Scene(), washCamera=new T.OrthographicCamera(-1,1,1,-1,0,2);
+  // The garden and the terrain share one world-space projection.
+  const sky=mesh(scene,new T.PlaneGeometry(1,1),new T.MeshBasicMaterial({map:garden}));
+  sky.castShadow=false;
+  sky.visible=false;
+  const paper=new T.ShaderMaterial({
+    depthTest:false,depthWrite:false,
+    uniforms:{imageInk:{value:target.texture},pixel:{value:new T.Vector2()}},
+    vertexShader:`
+      varying vec2 coord;
+      void main(){
+        coord=uv;
+        gl_Position=vec4(position.xy,0.,1.);
+      }`,
+    fragmentShader:`
+      uniform sampler2D imageInk;
+      uniform vec2 pixel;
+      varying vec2 coord;
+      float grain(vec2 p){
+        vec3 v=fract(vec3(p.xyx)*vec3(.1031,.103,.0973));
+        v+=dot(v,v.yzx+33.33);
+        return fract((v.x+v.y)*v.z);
       }
-    }
-  }
-  function addFurniture() {
-    for (var i = 0; i < furn.length; i++) {
-      var f = furn[i];
-      slabBox(f[0], f[1], f[0] + f[2], f[1] + f[3], f[4], f[5], f[6]);
-    }
-    /* animated flame inside the fireplace */
-    var fh = 0.42 + 0.1 * fireLevel;
-    aaBox(1.0, 6.37, 1.5, 6.39, 0.15, 0.15 + fh * 0.9, [236, 120 + 40 * fireLevel, 40]);
-    aaBox(1.12, 6.38, 1.38, 6.4, 0.15, 0.15 + fh * 0.55, [250, 210, 110]);
-  }
-  function inRects(list, x, z, pad) {
-    for (var i = 0; i < list.length; i++) {
-      var r = list[i];
-      if (x > r[0] - pad && x < r[0] + r[2] + pad && z > r[1] - pad && z < r[1] + r[3] + pad) return true;
-    }
-    return false;
-  }
-
-  /* ================= robot ================= */
-  var rx = 3.0, rz = 3.0, vx = 0, vz = 0, heading = 0.6, walkPh = 0, walkAmt = 0, bob = 0, eyeGlow = 0;
-  var RS = 1.1, BOT_R = 0.36;
-  var OL = [125, 114, 72], OD = [112, 102, 64], MOSS = [74, 169, 108], MOSS2 = [126, 214, 160];
-
-  function xf(p, pivot, ang) {
-    var y = p[1] * Math.cos(ang) - p[2] * Math.sin(ang);
-    var z = p[1] * Math.sin(ang) + p[2] * Math.cos(ang);
-    var lx = (p[0] + pivot[0]) * RS, ly = (y + pivot[1]) * RS, lz = (z + pivot[2]) * RS;
-    var ch = Math.cos(heading), sh = Math.sin(heading);
-    return [rx + lx * ch + lz * sh, ly + bob, rz - lx * sh + lz * ch];
-  }
-  function part(pivot, ang, center, size, rgb) {
-    var P = [];
-    for (var i = 0; i < 8; i++) {
-      P.push(xf([center[0] + (i & 1 ? 0.5 : -0.5) * size[0], center[1] + (i & 2 ? 0.5 : -0.5) * size[1],
-        center[2] + (i & 4 ? 0.5 : -0.5) * size[2]], pivot, ang));
-    }
-    pushBox(P, rgb, 0.02);
-  }
-  function addRobot(t) {
-    var sw = Math.sin(walkPh) * 0.55 * walkAmt + Math.sin(t * 0.9) * 0.04 * (1 - walkAmt);
-    var O = [0, 0, 0];
-    part([-0.13, 0.6, 0], sw, [0, -0.3, 0], [0.17, 0.6, 0.19], OL);
-    part([0.13, 0.6, 0], -sw, [0, -0.3, 0], [0.17, 0.6, 0.19], OD);
-    part(O, 0, [0, 0.64, 0], [0.34, 0.1, 0.3], OD);
-    part(O, 0, [0, 0.88, 0], [0.52, 0.48, 0.4], OL);
-    part(O, 0, [0, 1.16, 0], [0.12, 0.08, 0.12], OD);
-    part(O, 0, [0, 1.3, 0], [0.28, 0.22, 0.28], OL);
-    part(O, 0, [0, 1.3, 0.145], [0.2, 0.05, 0.02], DARK);
-    var g = 0.55 + 0.45 * eyeGlow;
-    part(O, 0, [0, 1.3, 0.158], [0.08, 0.026, 0.01], [234 * g + 20, 228 * g + 20, 132 * g]);
-    [[-0.35, 1], [0.35, -1]].forEach(function (s) {
-      var pv = [s[0], 1.04, 0], a = s[1] * sw * 0.9;
-      part(pv, a, [0, 0, 0], [0.2, 0.2, 0.2], OD);
-      part(pv, a, [0, -0.42, 0], [0.12, 0.72, 0.14], OL);
-      part(pv, a, [0, -0.86, 0.02], [0.15, 0.17, 0.09], OD);
-    });
-    part(O, 0, [0.03, 1.43, -0.02], [0.2, 0.04, 0.2], MOSS);
-    part(O, 0, [-0.06, 1.46, 0.0], [0.08, 0.03, 0.08], MOSS2);
-    part(O, 0, [-0.37, 1.16, 0], [0.18, 0.05, 0.18], MOSS);
-    part(O, 0, [0.18, 0.98, 0.205], [0.1, 0.1, 0.02], MOSS);
-  }
-  function collideRobot() {
-    for (var i = 0; i < solids.length; i++) {
-      var r = solids[i];
-      var nx = Math.max(r[0], Math.min(rx, r[0] + r[2])), nz = Math.max(r[1], Math.min(rz, r[1] + r[3]));
-      var dx = rx - nx, dz = rz - nz, d2 = dx * dx + dz * dz;
-      if (d2 < BOT_R * BOT_R) {
-        var d = Math.sqrt(d2) || 0.001, push = (BOT_R - d) / d;
-        rx += dx * push; rz += dz * push;
-        var ux = dx / d, uz = dz / d, dot = vx * ux + vz * uz;
-        if (dot < 0) { vx -= dot * ux; vz -= dot * uz; }
+      float pool(vec2 p){
+        vec2 cell=floor(p), f=fract(p);
+        f=f*f*(3.-2.*f);
+        return mix(mix(grain(cell),grain(cell+vec2(1,0)),f.x),
+                   mix(grain(cell+vec2(0,1)),grain(cell+vec2(1)),f.x),f.y);
       }
-    }
-  }
-
-  /* ================= floor layer ================= */
-  function poly(pts, fill) {
-    ctx.fillStyle = fill;
-    ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
-    for (var i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
-    ctx.closePath(); ctx.fill();
-  }
-  function quad(x0, z0, x1, z1) { return [[x0, 0, z0], [x1, 0, z0], [x1, 0, z1], [x0, 0, z1]].map(proj); }
-  function rgb(c, a) { return 'rgba(' + (c[0] | 0) + ',' + (c[1] | 0) + ',' + (c[2] | 0) + ',' + (a == null ? 1 : a) + ')'; }
-
-  function drawFloor() {
-    rooms.forEach(function (rm) {
-      poly(quad(rm.x, rm.z, rm.x + rm.w, rm.z + rm.d), rgb(rm.base));
-      if (rm.pat === 'tile') {
-        for (var x = rm.x; x < rm.x + rm.w - 0.01; x += 0.6)
-          for (var z = rm.z; z < rm.z + rm.d - 0.01; z += 0.6)
-            if ((Math.round(x / 0.6) + Math.round(z / 0.6)) % 2)
-              poly(quad(x, z, Math.min(x + 0.6, rm.x + rm.w), Math.min(z + 0.6, rm.z + rm.d)), rgb(rm.alt));
-      } else if (rm.pat === 'wood') {
-        ctx.strokeStyle = 'rgba(140,100,64,0.16)'; ctx.lineWidth = 1;
-        for (var zz = rm.z + 0.3; zz < rm.z + rm.d; zz += 0.3) {
-          var a = proj([rm.x, 0, zz]), b = proj([rm.x + rm.w, 0, zz]);
-          ctx.beginPath(); ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]); ctx.stroke();
-        }
-      }
-    });
-    poly(quad(RUG.x, RUG.z, RUG.x + RUG.w, RUG.z + RUG.d), rgb(RUG.c, 0.55));
-    poly(quad(RUG.x + 0.2, RUG.z + 0.2, RUG.x + RUG.w - 0.2, RUG.z + RUG.d - 0.2), 'rgba(236,214,186,0.35)');
-    for (var tx = 0; tx < W; tx += 1)
-      for (var tz = 0; tz < D; tz += 1)
-        poly(quad(tx, tz, tx + 1, tz + 1), rgb(heatRGB(heatAt(tx + 0.5, tz + 0.5)), 0.08));
-    ctx.fillStyle = 'rgba(70,60,48,0.4)';
-    ctx.font = '600 10px -apple-system, BlinkMacSystemFont, sans-serif';
-    ctx.textAlign = 'center';
-    rooms.forEach(function (rm) {
-      var p = proj([rm.lx, 0, rm.lz]);
-      ctx.fillText(rm.name.toUpperCase().split('').join(' '), p[0], p[1]);
-    });
-    ctx.fillStyle = 'rgba(40,34,24,0.16)';
-    ctx.beginPath();
-    for (var k = 0; k <= 20; k++) {
-      var an = k / 20 * Math.PI * 2;
-      var sp = proj([rx + Math.cos(an) * 0.42 * RS, 0.001, rz + Math.sin(an) * 0.3 * RS]);
-      k ? ctx.lineTo(sp[0], sp[1]) : ctx.moveTo(sp[0], sp[1]);
-    }
-    ctx.fill();
-  }
-
-  /* ================= input ================= */
-  var mouse = null, down = null, dragging = false;
-  stage.addEventListener('pointermove', function (e) {
-    mouse = [e.clientX, e.clientY];
-    if (down) {
-      var dx = e.clientX - down[0];
-      if (!dragging && Math.abs(dx) > 5) { dragging = true; stage.classList.add('dragging'); }
-      if (dragging) thetaTarget = down[1] + dx * 0.006;
-    }
+      float valueOf(vec3 c){return dot(c,vec3(.25,.64,.11));}
+      void main(){
+        vec2 p=coord/pixel;
+        vec2 slant=vec2(p.x-.48*p.y,p.y+.48*p.x);
+        float fibre=grain(floor(gl_FragCoord.xy))-.5;
+        float streak=pool(slant/vec2(3.,21.))-.5;
+        float tide=pool(slant/vec2(16.,46.))-.5;
+        vec2 q=coord+pixel*vec2(streak+.38*fibre,tide-.48*fibre)*1.35;
+        vec2 x=vec2(1.12*pixel.x,0.),y=vec2(0.,1.12*pixel.y);
+        vec3 c=texture2D(imageInk,q).rgb;
+        vec3 a=texture2D(imageInk,q+x).rgb,b=texture2D(imageInk,q-x).rgb;
+        vec3 d=texture2D(imageInk,q+y).rgb,e=texture2D(imageInk,q-y).rgb;
+        vec3 avg=(a+b+d+e)*.25;
+        float line=smoothstep(.045,.29,valueOf(avg)-valueOf(c));
+        vec3 paint=mix(c,avg,.34-.28*line);
+        vec2 drag=pixel*vec2(1.55,3.25);
+        vec3 wet=.5*(texture2D(imageInk,q+drag).rgb+texture2D(imageInk,q-drag).rgb);
+        paint=mix(paint,wet,.21*(1.-smoothstep(.035,.23,abs(valueOf(wet-c)))));
+        // Preserve deep eye sockets and warm the highlights on the moss.
+        float l=valueOf(paint);
+        float blue=max(0.,paint.b-paint.r);
+        paint=mix(paint,vec3(l),.14);
+        paint+=blue*vec3(.10,.08,-.17);
+        paint+=vec3(.016,.042,.039)*smoothstep(.01,.22,l)*(1.-l);
+        paint*=1.+.12*tide+.085*streak;
+        paint=mix(paint,vec3(.009,.013,.018),line*(.27+.24*streak));
+        paint+=vec3(.004,.005,.007)+(.012+.045*l)*fibre;
+        gl_FragColor=vec4(max(paint,vec3(0.)),1.);
+        #include <colorspace_fragment>
+      }`
   });
-  stage.addEventListener('pointerleave', function () { mouse = null; });
-  stage.addEventListener('pointerdown', function (e) { down = [e.clientX, thetaTarget]; dragging = false; mouse = [e.clientX, e.clientY]; });
-  window.addEventListener('pointerup', function () {
-    var wasDrag = dragging;
-    down = null; dragging = false; stage.classList.remove('dragging');
-    if (!wasDrag && mouse) enter();
-  });
-
-  /* ================= frame ================= */
-  var ripples = [], rippleTimer = 0, t = 0;
-  function frame() {
-    t += 1 / 60;
-    parallax += (((mouse && !down) ? (mouse[0] / VW - 0.5) * 0.14 : 0) - parallax) * 0.05;
-    theta += (thetaTarget + parallax - theta) * 0.12;
-    updateCam();
-    eyeGlow = 0.5 + 0.5 * Math.sin(t * 2);
-    fireLevel = 0.85 + 0.15 * Math.sin(t * 7.3) * Math.sin(t * 3.1 + 1);
-
-    /* robot: follow cursor */
-    var mp = mouse ? floorPoint(mouse[0], mouse[1]) : null, md = Infinity;
-    if (mp && mp[0] > 0 && mp[0] < W && mp[1] > 0 && mp[1] < D) {
-      var dx = mp[0] - rx, dz = mp[1] - rz;
-      md = Math.hypot(dx, dz) || 0.001;
-      if (md > 0.7) {
-        var f = Math.min(1, (md - 0.7) / 1.5) * 0.006;
-        vx += dx / md * f; vz += dz / md * f;
-      }
-    }
-    var spd = Math.hypot(vx, vz);
-    if (spd > 0.06) { vx *= 0.06 / spd; vz *= 0.06 / spd; spd = 0.06; }
-    rx += vx; rz += vz;
-    collideRobot();
-    vx *= 0.92; vz *= 0.92;
-    var moving = spd > 0.006;
-    var target = heading;
-    if (moving) target = Math.atan2(vx, vz);
-    else if (mp) target = Math.atan2(mp[0] - rx, mp[1] - rz);
-    var da = Math.atan2(Math.sin(target - heading), Math.cos(target - heading));
-    heading += da * (moving ? 0.18 : 0.05);
-    walkPh += spd * 4.2;
-    walkAmt += ((moving ? 1 : 0) - walkAmt) * 0.12;
-    bob = Math.abs(Math.sin(walkPh)) * 0.035 * walkAmt;
-
-    rippleTimer++;
-    if (moving && rippleTimer > 14) { ripples.push({ x: rx, z: rz, r: 0.3, a: 0.12 + spd * 1.6 }); rippleTimer = 0; }
-    else if (!moving && rippleTimer > 150) { ripples.push({ x: rx, z: rz, r: 0.3, a: 0.07 }); rippleTimer = 0; }
-    for (var i = ripples.length - 1; i >= 0; i--) {
-      ripples[i].r += moving ? 0.05 : 0.03;
-      ripples[i].a *= 0.985;
-      if (ripples[i].a < 0.008) ripples.splice(i, 1);
-    }
-    if (ripples.length > 30) ripples.splice(0, ripples.length - 30);
-
-    ctx.clearRect(0, 0, VW, VH);
-    drawFloor();
-
-    items = [];
-    addWalls();
-    addFurniture();
-    addRobot(t);
-
-    /* air grid: flows around walls and furniture, colored by local heat */
-    var STEP = 0.4;
-    var NX = Math.floor((W - 0.6) / STEP) + 1, NZ = Math.floor((D - 0.6) / STEP) + 1;
-    var grid = [];
-    for (var iz = 0; iz < NZ; iz++) {
-      var row = [], z = 0.3 + iz * STEP;
-      for (var ix = 0; ix < NX; ix++) {
-        var x = 0.3 + ix * STEP;
-        if (inRects(airBlock, x, z, 0.1)) { row.push(null); continue; }
-        var h = heatAt(x, z), en = 0.45 + h * 1.15;
-        var y = BASE + en * (0.07 * Math.sin(x * 1.3 + t * 2.2 + z * 0.9) + 0.035 * Math.sin(x * 0.55 - t * 1.4 + z * 0.4));
-        /* warm air rises near the fire, cool air sinks under the AC */
-        y += 0.12 * Math.exp(-((x - FIRE[0]) * (x - FIRE[0]) + (z - FIRE[1]) * (z - FIRE[1])) / 3) * fireLevel;
-        y -= 0.1 * Math.exp(-((x - AC[0]) * (x - AC[0]) + (z - AC[1]) * (z - AC[1])) / 4);
-        var px = x, pz = z;
-        for (var j = 0; j < ripples.length; j++) {
-          var rp = ripples[j], dd = Math.hypot(x - rp.x, z - rp.z), band = dd - rp.r;
-          if (band > -0.7 && band < 0.7) y += Math.exp(-(band * band) / 0.06) * rp.a;
-        }
-        if (moving) {
-          var wd = Math.hypot(x - rx, z - rz);
-          if (wd < 1.6) {
-            var wf = 1 - wd / 1.6;
-            px += vx * wf * 5; pz += vz * wf * 5;
-            y += wf * 0.15 * (spd / 0.06);
-          }
-        }
-        var cur = [px, y, pz, h];
-        cur.s = proj(cur);
-        row.push(cur);
-      }
-      grid.push(row);
-    }
-    function seg(p, q) {
-      if (!p || !q) return;
-      var col = heatRGB((p[3] + q[3]) / 2);
-      items.push({ t: 1, d: depth([(p[0] + q[0]) / 2, (p[1] + q[1]) / 2, (p[2] + q[2]) / 2]),
-        a: p.s, b: q.s, col: rgb(col, 0.5) });
-    }
-    for (var gz = 0; gz < NZ; gz++)
-      for (var gx = 0; gx < NX; gx++) {
-        if (gx + 1 < NX) seg(grid[gz][gx], grid[gz][gx + 1]);
-        if (gz + 1 < NZ) seg(grid[gz][gx], grid[gz + 1][gx]);
-      }
-
-    items.sort(function (p, q) { return p.d - q.d; });
-    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-    for (var n = 0; n < items.length; n++) {
-      var it = items[n];
-      if (it.t === 1) {
-        ctx.strokeStyle = it.col; ctx.lineWidth = 1.3;
-        ctx.beginPath(); ctx.moveTo(it.a[0], it.a[1]); ctx.lineTo(it.b[0], it.b[1]); ctx.stroke();
-      } else {
-        ctx.fillStyle = it.col;
-        ctx.beginPath(); ctx.moveTo(it.pts[0][0], it.pts[0][1]);
-        for (var m = 1; m < 4; m++) ctx.lineTo(it.pts[m][0], it.pts[m][1]);
-        ctx.closePath(); ctx.fill();
-        if (it.edge) { ctx.strokeStyle = it.col; ctx.lineWidth = 0.6; ctx.stroke(); }
-      }
-    }
-    if (running && !reduced) requestAnimationFrame(frame);
+  const sheet=new T.Mesh(new T.PlaneGeometry(2,2),paper);
+  sheet.frustumCulled=false;
+  washScene.add(sheet);
+  // The tripod stays fixed. Track the head along the walking centerline,
+  // filtering out the lateral sway and vertical displacement of each step.
+  const eyeHeight=1.7;
+  function headPitch(z,lean){
+    const y=2.305+face.position.y*cos(lean)-face.position.z*sin(lean);
+    const depth=z+face.position.y*sin(lean)+face.position.z*cos(lean);
+    return Math.atan2(y-eyeHeight,camera.position.z-depth);
   }
-  frame();
+  function draw(){
+    pose();
+    camera.rotation.x=headPitch(trackZ,body.rotation.x);
+    renderer.setRenderTarget(target);
+    renderer.render(scene,camera);
+    renderer.setRenderTarget(null);
+    renderer.render(washScene,washCamera);
+  }
+  let accumulator=0;
+  function animate(now){
+    if(still.matches){
+      while(time<offerStart+2.6) simulate();
+    } else {
+      accumulator+=Math.min(.1,(now-(last??now))/1000);
+      while(accumulator>=dt){simulate(); accumulator-=dt;}
+      frame=requestAnimationFrame(animate);
+    }
+    last=now;
+    draw();
+  }
+  function resize(){
+    const w=stage.clientWidth,h=stage.clientHeight;
+    portrait=w<=h;
+    renderer.setPixelRatio(Math.min(devicePixelRatio,1.6));
+    renderer.setSize(w,h,false);
+    camera.aspect=w/h;
+    const distance=portrait ? Math.max(6.4,2.95*h/w) : 5.55;
+    const headX=portrait ? .55 : .65, headY=portrait ? .32 : .22;
+    camera.fov=portrait ? 31 : 30;
+    camera.position.set(0,eyeHeight,distance);
+    camera.setViewOffset(w,h,(.5-headX)*w,(.5-headY)*h,w,h);
+    target.setSize(canvas.width,canvas.height);
+    paper.uniforms.pixel.value.set(1/w,1/h);
+
+    // Fit the backdrop once to the full tilt range. Map the ground along
+    // the same sight lines so it meets the sky without sliding as we tilt.
+    const span=distance+30;
+    const focal=.5/Math.tan(camera.fov*PI/360);
+    const endPitch=headPitch(0,.132);
+    const upperRay=endPitch+Math.atan(headY/focal);
+    const top=eyeHeight+span*Math.tan(upperRay);
+    const bottom=eyeHeight+span*Math.tan(headPitch(start,.034)-Math.atan((1-headY)/focal));
+    const width=span*camera.aspect/(focal*cos(endPitch)-headY*sin(endPitch));
+    const height=Math.max(top/.63,(eyeHeight-bottom)/.37,width*9/16)*1.015;
+    const fullWidth=height*16/9;
+    const left=-headX*width-(fullWidth-width)*(portrait ? .38 : .5);
+    sky.scale.set(fullWidth,height,1);
+    sky.position.set(left+fullWidth*.5,height*.13,-30);
+    const uv=terrain.attributes.uv;
+    for(let i=0;i<vertices.count;i++){
+      const scale=span/Math.max(.1,distance-vertices.getZ(i));
+      uv.setXY(i,(vertices.getX(i)*scale-left)/fullWidth,
+        .37+(eyeHeight+(vertices.getY(i)-eyeHeight)*scale)/height);
+    }
+    uv.needsUpdate=true;
+    cancelAnimationFrame(frame);
+    last=undefined;
+    animate(performance.now());
+  }
+  window.addEventListener('resize',resize,options);
+  still.addEventListener('change',resize,options);
+  stage.hidden=false;
+  root.classList.add('garden-open');
+  resize();
 })();
